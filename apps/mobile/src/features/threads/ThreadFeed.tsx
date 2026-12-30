@@ -499,6 +499,7 @@ export interface ThreadFeedProps {
   readonly preparingWorktree?: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
   readonly dispatchingMessageId: MessageId | null;
+  readonly onEditSentMessage?: ((runId: RunId, text: string) => void) | undefined;
   readonly onEditPendingMessage: ((message: QueuedThreadMessage) => void) | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -2332,6 +2333,7 @@ function renderFeedEntry(
     | "onCiteAssistantText"
     | "skills"
     | "dispatchingMessageId"
+    | "onEditSentMessage"
     | "onEditPendingMessage"
     | "threadId"
     | "workspaceRoot"
@@ -3129,6 +3131,25 @@ function renderFeedEntry(
                   ? m(msg({ context: "message not yet sent" })`Pending`)
                   : props.formatMessageTime(message.createdAt)}
               </Text>
+              {isUser &&
+              !entry.pendingMessage &&
+              props.onEditSentMessage &&
+              message.runId &&
+              (message.inputIntent === "turn_start" || message.inputIntent === "queued_turn") &&
+              message.projectedItem?.visibility !== "inherited" &&
+              renderedText.trim().length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={m(msg("Edit from here"))}
+                  hitSlop={8}
+                  className="size-7 items-center justify-center"
+                  onPress={() => {
+                    if (message.runId) props.onEditSentMessage?.(message.runId, renderedText);
+                  }}
+                >
+                  <SymbolView name="pencil" size={16} tintColor={iconSubtleColor} />
+                </Pressable>
+              ) : null}
               {props.onEditPendingMessage !== null &&
               entry.pendingMessage &&
               !entry.acknowledged &&
@@ -5455,6 +5476,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             worktreeSetup: props.worktreeSetup,
             setupDetailsOpen,
             onOpenSetupDetails: openSetupDetails,
+            onEditSentMessage: props.onEditSentMessage,
             onEditPendingMessage: props.onEditPendingMessage,
             onOpenAgents: props.onOpenAgents,
             onUseArtifactTemplate: props.onUseArtifactTemplate,

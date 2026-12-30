@@ -1824,6 +1824,78 @@ function ThreadDetailBody(
     feedTouchStartRef.current = null;
   };
 
+  const revertCheckpoint = useAtomCommand(threadEnvironment.revertCheckpoint, {
+    reportFailure: false,
+  });
+  const rewinding = useRef(false);
+  const editSentMessage = useStableCallback((runId: RunId, text: string) => {
+    const ref = props.selectedThreadDetailRef;
+    const key = props.composerDraftKey;
+    if (!ref || !key || rewinding.current) return;
+    const atom = environmentThreadDetails.threadOutlineAtom(ref);
+    const read = () => appAtomRegistry.get(atom)?.projection;
+    const initial = read();
+    const run = initial?.runs.find((item) => item.id === runId);
+    if (!initial || !run || run.status === "rolled_back") {
+      Dialog.alert(gt`This message is no longer available to edit.`);
+      return;
+    }
+    if (getComposerDraftSnapshot(key).text.length || props.queuedRunEdit) {
+      Dialog.alert(gt`Save or clear your draft before editing a sent message.`);
+      return;
+    }
+    const signal = threadScope.current.signal;
+    const rewind = async () => {
+      if (signal.aborted || rewinding.current) return;
+      if (
+        read()?.runs.at(-1)?.id !== initial.runs.at(-1)?.id ||
+        getComposerDraftSnapshot(key).text.length
+      ) {
+        Dialog.alert(gt`The conversation changed. Select the message again.`);
+        return;
+      }
+      rewinding.current = true;
+      try {
+        const result = await revertCheckpoint({
+          environmentId: props.environmentId,
+          input: { threadId: ref.threadId, turnCount: run.ordinal - 1, restoreFiles: false },
+        });
+        if (signal.aborted || isAtomCommandInterrupted(result)) return;
+        if (result._tag !== "Success") {
+          Dialog.alert(gt`Could not rewind this conversation.`);
+          return;
+        }
+        const deadline = Date.now() + 30000;
+        while (!signal.aborted && Date.now() < deadline) {
+          const current = read();
+          const failure = current?.thread.rollbackFailure;
+          if (failure && failure.requestId !== initial.thread.rollbackFailure?.requestId) {
+            Dialog.alert(gt`Could not rewind`, failure.message);
+            return;
+          }
+          if (current?.runs.some((item) => item.id === runId && item.status === "rolled_back")) {
+            const draft = getComposerDraftSnapshot(key).text;
+            props.onChangeDraftMessage(draft ? text + "\n\n" + draft : text);
+            requestAnimationFrame(() => composerEditorRef.current?.focus());
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        if (!signal.aborted)
+          Dialog.alert(gt`Rewind not confirmed. Check the conversation before retrying.`);
+      } finally {
+        rewinding.current = false;
+      }
+    };
+    Dialog.confirm({
+      title: gt`Edit from here?`,
+      message: gt`Remove this message and all later replies from the conversation? The text will reopen in the composer. Files stay unchanged. Reattach any attachments manually.`,
+      confirmText: gt`Rewind and edit`,
+      destructive: true,
+      onConfirm: () => void rewind(),
+    });
+  });
+
   const feedProps = {
     toolCallVisibility,
     foldBackgroundUpdates,
@@ -1859,6 +1931,16 @@ function ThreadDetailBody(
     dispatchingMessageId: props.dispatchingMessageId,
     // A native subagent has no composer to edit a pending message in;
     // Cancel on the edit banner would discard it.
+    onEditSentMessage:
+      props.canOperateThread &&
+      !isProviderSubagent &&
+      !pendingMessageEditBlocked &&
+      !props.activeWorkStartedAt &&
+      !props.runlessWorkActive &&
+      !props.syncing &&
+      !props.queuedMessages.length
+        ? editSentMessage
+        : undefined,
     onEditPendingMessage:
       isProviderSubagent || pendingMessageEditBlocked ? null : handleEditPendingMessage,
     contentPresentation: props.contentPresentation,
